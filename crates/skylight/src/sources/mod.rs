@@ -92,6 +92,9 @@ pub enum Event {
     /// An app for messages wrote for the first time. Such apps are on from then.
     #[cfg(target_os = "android")]
     Chat(String),
+    /// Legacy display-label entries that uniquely resolved to package IDs.
+    #[cfg(target_os = "android")]
+    MigrateNotices(Vec<(String, String)>),
     /// Something was copied.
     Clip(Box<clips::Clip>),
     /// What was saved because it is pinned, or None if it could not be read.

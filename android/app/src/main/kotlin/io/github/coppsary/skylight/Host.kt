@@ -122,9 +122,9 @@ object Host {
     }
 
     private fun tellClip() {
-        val text = clipText()
-        if (text.isEmpty()) return
         val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return
+        val text = clipText(clip)
+        if (text.isEmpty()) return
         val about = clip.description
         if (Build.VERSION.SDK_INT >= 26) {
             // What was taken off the list does not come back.
@@ -135,8 +135,10 @@ object Host {
     }
 
     /** Text on the clipboard, unless it is ours or marked as a password. */
-    private fun clipText(): String {
-        val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return ""
+    private fun clipText(): String =
+        runCatching { clipboard.primaryClip }.getOrNull()?.let(::clipText).orEmpty()
+
+    private fun clipText(clip: ClipData): String {
         val about = clip.description
         if (about.label == OWN || clip.itemCount == 0) return ""
         // Passwords, as the app they are from says.
@@ -190,6 +192,21 @@ object Host {
         apps.getApplicationLabel(apps.getApplicationInfo(id, 0)).toString()
     } catch (e: Exception) {
         ""
+    }
+
+    /** Package names grouped by lowercased launcher label, to detect ambiguous display names. */
+    fun launcherLabels(): Map<String, Set<String>> = try {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = app.packageManager
+        val byLabel = HashMap<String, MutableSet<String>>()
+        for (info in apps.queryIntentActivities(intent, 0)) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            val name = label(pkg).lowercase()
+            if (name.isNotEmpty()) byLabel.getOrPut(name) { HashSet() }.add(pkg)
+        }
+        byLabel
+    } catch (e: Exception) {
+        emptyMap()
     }
 
     private fun open(intent: Intent) {

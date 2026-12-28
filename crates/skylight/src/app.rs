@@ -446,14 +446,6 @@ pub fn run() -> Result<()> {
             a.watch_clips()?;
         }
         a.battery = power::read().map(power::Reading::level);
-        #[cfg(target_os = "android")]
-        {
-            let allowed = a.notices.allowed();
-            if allowed != a.config.notify {
-                a.config.notify = allowed;
-                a.save_config();
-            }
-        }
         a.load_icon();
         a.clock();
         a.keep_pet()?;
@@ -1431,10 +1423,25 @@ impl App {
                 Event::Notice(n) => self.notice(*n)?,
                 #[cfg(target_os = "android")]
                 Event::Chat(name) => {
-                    self.config.notify.push(name);
-                    self.notices.allow(self.config.notify.clone());
-                    self.save_config();
-                    self.fill_settings(None, None)?;
+                    if !self.config.notify.contains(&name) {
+                        self.config.notify.push(name);
+                        self.notices.allow(self.config.notify.clone());
+                        self.save_config();
+                        self.fill_settings(None, None)?;
+                    }
+                }
+                #[cfg(target_os = "android")]
+                Event::MigrateNotices(moves) => {
+                    let before = self.config.notify.clone();
+                    if notices::apply_moves(&mut self.config.notify, &moves) {
+                        self.save_config();
+                        if self.save_trouble.is_none() {
+                            self.notices.allow(self.config.notify.clone());
+                            self.fill_settings(None, None)?;
+                        } else {
+                            self.config.notify = before;
+                        }
+                    }
                 }
                 Event::Ai(tool, update) => self.ai(tool, update)?,
                 Event::Ask(ask) => self.ask(*ask)?,
@@ -2446,14 +2453,11 @@ impl App {
         self.meet_camera();
         self.windows.place()?;
         if (self.windows.real_scale() - self.ui.scale).abs() > 0.01 {
-            // Everything is drawn for one scale. On a phone the views are in DIPs,
-            // so the new scale can be taken without dropping the island.
+            // Everything is drawn for one scale, so begin afresh.
             #[cfg(target_os = "android")]
             {
-                let scale = self.windows.real_scale();
-                self.windows.scale = scale;
-                self.ui.scale = scale;
-                return self.refresh();
+                crate::bridge::ask("restart", "");
+                return Ok(());
             }
             #[cfg(not(target_os = "android"))]
             if let Ok(exe) = std::env::current_exe() {

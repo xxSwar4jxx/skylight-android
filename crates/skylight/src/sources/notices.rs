@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 #[cfg_attr(target_os = "android", path = "../android/sources/notices.rs")]
 mod sys;
 #[cfg(target_os = "android")]
-pub use sys::{label, seen, told};
+pub use sys::{apply_moves, label, seen, told};
 #[cfg(windows)]
 #[path = "../windows/sources/toast.rs"]
 mod toast;
@@ -99,15 +99,35 @@ impl Notices {
 }
 
 fn choices(s: &Shared) -> Vec<(String, bool)> {
-    let mut all: Vec<_> = s.allowed.iter().map(|a| (a.clone(), true)).collect();
-    all.extend(s.apps.iter().filter(|a| !picked(&s.allowed, a)).map(|a| (a.clone(), false)));
-    all.sort_by_key(|a| a.0.to_lowercase());
-    all
+    #[cfg(target_os = "android")]
+    {
+        return sys::choices(&s.allowed, &s.apps);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut all: Vec<_> = s.allowed.iter().map(|a| (a.clone(), true)).collect();
+        all.extend(s.apps.iter().filter(|a| !picked(&s.allowed, a)).map(|a| (a.clone(), false)));
+        all.sort_by_key(|a| a.0.to_lowercase());
+        all
+    }
 }
 
 /// The chat app counts as one, since its name depends on where it came from.
 fn picked(allowed: &[String], app: &str) -> bool {
-    allowed.iter().any(|a| a.to_lowercase() == app.to_lowercase() || (chat(a) && chat(app)))
+    allowed.iter().any(|a| {
+        a.to_lowercase() == app.to_lowercase() || (same_chat_alias(a) && same_chat_alias(app))
+    })
+}
+
+fn same_chat_alias(app: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        app.to_lowercase().contains("telegram")
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        chat(app)
+    }
 }
 
 #[cfg(test)]

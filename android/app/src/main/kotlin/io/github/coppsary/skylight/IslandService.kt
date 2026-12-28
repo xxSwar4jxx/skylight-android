@@ -61,6 +61,14 @@ class IslandService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+        if (endingNow && intent?.action == FIT) {
+            fit = Fit.of(intent)
+            fit.save(this, NOTES)
+            val keep = isWanted(this)
+            if (!keep) stopSelf()
+            Host.main.post(Host::endProcess)
+            return if (keep) START_STICKY else START_NOT_STICKY
+        }
         if (endingNow && intent?.action != STOP) {
             wanted(this, true)
             Host.main.post(Host::endProcess)
@@ -489,9 +497,9 @@ class IslandService : Service() {
         fun isWanted(context: Context) = notes(context).getBoolean("on", false)
 
         fun start(context: Context, action: String? = null) {
-            if (endingNow && action != STOP) {
+            if (endingNow && action != STOP && action != FIT) {
                 // The process is about to die; the sticky restart brings a fresh island.
-                wanted(context, action != STOP)
+                wanted(context, true)
                 return
             }
             Compat.startForeground(context, Intent(context, IslandService::class.java).setAction(action))
