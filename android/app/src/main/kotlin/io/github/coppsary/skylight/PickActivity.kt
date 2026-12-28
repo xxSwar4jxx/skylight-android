@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /** Lets the user choose a file, and copies it to where the Rust side can read it. */
 class PickActivity : Activity() {
@@ -54,16 +55,22 @@ class PickActivity : Activity() {
 
     companion object {
         private val answer = ArrayBlockingQueue<String>(1)
+        private const val WAIT_MS = 120_000L
 
-        /** Waits for the user, so never on the main thread. */
+        /** Waits for the user, so never on the main thread. Empty if nothing comes. */
         @Synchronized
         fun ask(context: Context, theme: Boolean): String {
             answer.clear()
             val what = Intent(context, PickActivity::class.java).putExtra("theme", theme)
             // From the settings, so that the user is back in them after.
             val from = Host.settings
-            if (from != null) from.startActivity(what) else context.startActivity(what.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return answer.take()
+            try {
+                if (from != null) from.startActivity(what) else context.startActivity(what.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                Log.w("Skylight", "no file picker", e)
+                return ""
+            }
+            return answer.poll(WAIT_MS, TimeUnit.MILLISECONDS) ?: ""
         }
     }
 }

@@ -14,6 +14,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
@@ -21,12 +22,19 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Hears of notifications, calls and what plays, once the user allows it. */
 class Listener : NotificationListenerService() {
     private val sessions by lazy { service<MediaSessionManager>(MEDIA_SESSION_SERVICE) }
     private val me by lazy { ComponentName(this, Listener::class.java) }
+    private val lock = Any()
     private var players = listOf<MediaController>()
+    /** Artwork copied on the main thread, so the Rust side never touches a session. */
+    private val arts = ConcurrentHashMap<String, Bitmap>()
+    @Volatile private var appLines = ""
     /** The app of the call going on, with its notification. */
     private var call: Pair<String, JSONObject>? = null
     private val changed = MediaSessionManager.OnActiveSessionsChangedListener { follow(it.orEmpty()) }
@@ -61,27 +69,35 @@ class Listener : NotificationListenerService() {
     private fun gone() {
         if (Host.listener != this) return
         sessions.removeOnActiveSessionsChangedListener(changed)
-        players.forEach { it.unregisterCallback(heard) }
-        players = listOf()
+        synchronized(lock) {
+            players.forEach { it.unregisterCallback(heard) }
+            players = listOf()
+        }
+        arts.clear()
         Host.listener = null
     }
 
     fun tellAll() {
-        Host.tell("apps", names().joinToString("\n"))
+        rememberApps()
+        Host.tell("apps", appLines)
         tellMedia()
         tellCall()
     }
 
     private fun follow(all: List<MediaController>) {
-        players.forEach { it.unregisterCallback(heard) }
-        players = all
-        players.forEach { it.registerCallback(heard, Host.main) }
+        synchronized(lock) {
+            players.forEach { it.unregisterCallback(heard) }
+            players = all
+            players.forEach { it.registerCallback(heard, Host.main) }
+        }
         tellMedia()
     }
 
     fun tellMedia() {
+        val snapshot = synchronized(lock) { players.toList() }
         val all = JSONArray()
-        for (player in players) {
+        val next = HashMap<String, Bitmap>()
+        for (player in snapshot) {
             val data = player.metadata ?: continue
             val state = player.playbackState
             val text = { keys: Array<String> -> keys.firstNotNullOfOrNull { data.getText(it)?.toString()?.ifBlank { null } } ?: "" }
@@ -91,6 +107,7 @@ class Listener : NotificationListenerService() {
             ))
             val length = data.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0)
             val playing = state?.state in listOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING)
+            artOf(data)?.let { next[player.packageName] = it }
             all.put(JSONObject()
                 .put("app", player.packageName)
                 .put("title", title)
@@ -101,6 +118,8 @@ class Listener : NotificationListenerService() {
                 .put("playing", playing)
                 .put("art", key(data, title)))
         }
+        arts.clear()
+        arts.putAll(next)
         Host.tell("media", all.toString())
     }
 
@@ -122,23 +141,25 @@ class Listener : NotificationListenerService() {
         listOf(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
             .firstNotNullOfOrNull(data::getString)
 
+    private fun artOf(data: MediaMetadata): Bitmap? {
+        bitmap(data)?.let { return it }
+        // Artwork from the web is left alone: only the player should ask for it.
+        val at = address(data)?.let(Uri::parse)?.takeIf { it.scheme == "content" || it.scheme == "android.resource" } ?: return null
+        return runCatching { contentResolver.openInputStream(at)?.use(BitmapFactory::decodeStream) }.getOrNull()
+    }
+
     /** Changes with the artwork, which often comes a little after the title. */
     private fun key(data: MediaMetadata, title: String): String {
         val art = bitmap(data) ?: return address(data)?.let { "$title $it" } ?: ""
         return "$title ${Host.bytes(Host.square(art, 8)).contentHashCode()}"
     }
 
-    /** On a thread of the Rust side. */
-    fun art(app: String): Bitmap? {
-        val data = players.firstOrNull { it.packageName == app }?.metadata ?: return null
-        bitmap(data)?.let { return it }
-        // Artwork from the web is left alone: only the player should ask for it.
-        val at = address(data)?.let(Uri::parse)?.takeIf { it.scheme == "content" || it.scheme == "android.resource" } ?: return null
-        return contentResolver.openInputStream(at)?.use(BitmapFactory::decodeStream)
-    }
+    /** Safe from the Rust thread: artwork is copied on the main thread. */
+    fun art(app: String): Bitmap? = arts[app]
 
     fun control(words: List<String>) {
-        val player = players.firstOrNull { it.packageName == words.getOrNull(1) } ?: return
+        val snapshot = synchronized(lock) { players.toList() }
+        val player = snapshot.firstOrNull { it.packageName == words.getOrNull(1) } ?: return
         val keys = player.transportControls
         when (words[0]) {
             "next" -> keys.skipToNext()
@@ -151,9 +172,28 @@ class Listener : NotificationListenerService() {
         }
     }
 
-    /** Apps with a notification now, to choose from in the settings. */
-    fun names(): List<String> =
-        activeNotifications.orEmpty().filter(::counts).map { Host.label(it.packageName) }.filter { it.isNotEmpty() }.distinct()
+    /** Package and name of apps with a notification now, one on each line. */
+    fun names(): String {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            rememberApps()
+            return appLines
+        }
+        val done = CountDownLatch(1)
+        Host.main.post {
+            rememberApps()
+            done.countDown()
+        }
+        done.await(400, TimeUnit.MILLISECONDS)
+        return appLines
+    }
+
+    private fun rememberApps() {
+        appLines = activeNotifications.orEmpty().filter(::counts)
+            .map { it.packageName to Host.label(it.packageName) }
+            .filter { it.second.isNotEmpty() }
+            .distinctBy { it.first }
+            .joinToString("\n") { "${it.first}\t${it.second}" }
+    }
 
     /** Something new for the user to read, not a player, a download or a group of others. */
     private fun counts(one: StatusBarNotification): Boolean {
@@ -215,6 +255,7 @@ class Listener : NotificationListenerService() {
             tellCall()
         }
         if (!counts(one)) return
+        rememberApps()
         val again = seen.put(one.key, Unit) != null && one.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0
         val rank = Ranking()
         val known = order.getRanking(one.key, rank)
@@ -228,19 +269,21 @@ class Listener : NotificationListenerService() {
         val more = one.notification.extras
         val secret = secret(one, rank.takeIf { known })
         leads[one.packageName] = one
-        if (one.notification.category == Notification.CATEGORY_MESSAGE) notes.edit().putString(CHAT, one.packageName).apply()
+        val chat = chatOf(one)
+        if (chat) notes.edit().putString(CHAT, one.packageName).apply()
         Host.tell("notice", JSONObject()
             .put("app", one.packageName)
             .put("name", Host.label(one.packageName))
             .put("title", if (secret) "" else more.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: "")
             .put("body", if (secret) "New message" else more.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: "")
             .put("quiet", again || low || hushed)
-            .put("chat", one.notification.category == Notification.CATEGORY_MESSAGE)
+            .put("chat", chat)
             .toString())
     }
 
     override fun onNotificationRemoved(one: StatusBarNotification) {
         seen.remove(one.key)
+        rememberApps()
         if (call?.first == one.key) {
             call = null
             tellCall()
@@ -251,8 +294,7 @@ class Listener : NotificationListenerService() {
     private fun callOf(one: StatusBarNotification): Pair<String, JSONObject>? {
         val it = one.notification
         if (it.category != Notification.CATEGORY_CALL || one.packageName == packageName) return null
-        val answered = it.extras.getInt("android.callType") == 2 || it.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)
-        if (!answered) return null
+        if (!answered(it)) return null
         val now = System.currentTimeMillis()
         end = ending(it)
         val since = it.`when`.takeIf { w -> w in 1..now } ?: one.postTime
@@ -270,11 +312,42 @@ class Listener : NotificationListenerService() {
 
     private fun who(it: Notification): String = it.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
 
+    private fun answered(it: Notification): Boolean {
+        if (it.extras.getInt("android.callType") == 2) return true
+        if (it.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) return true
+        if (Build.VERSION.SDK_INT >= 31 && it.extras.getBoolean("android.callIsVideo") && it.flags and Notification.FLAG_ONGOING_EVENT != 0) return true
+        // Some dialers only mark the call as ongoing once it is answered.
+        return it.flags and Notification.FLAG_ONGOING_EVENT != 0 && ending(it) != null
+    }
+
     /** Android has a place for it since 12. Before that, only the word on the button tells. */
     @Suppress("DEPRECATION")
-    private fun ending(it: Notification): PendingIntent? =
-        it.extras.getParcelable("android.hangUpIntent")
-            ?: it.actions?.firstOrNull { one -> one.title?.toString()?.trim()?.lowercase() in ENDS }?.actionIntent
+    private fun ending(it: Notification): PendingIntent? {
+        parcel(it, "android.hangUpIntent")?.let { return it }
+        if (Build.VERSION.SDK_INT >= 31) {
+            parcel(it, "android.callHangUpIntent")?.let { return it }
+        }
+        return it.actions?.firstOrNull { one -> hangWord(one.title?.toString()) }?.actionIntent
+    }
+
+    @Suppress("DEPRECATION")
+    private fun parcel(it: Notification, key: String): PendingIntent? =
+        if (Build.VERSION.SDK_INT >= 33) it.extras.getParcelable(key, PendingIntent::class.java)
+        else it.extras.getParcelable(key)
+
+    private fun hangWord(title: String?): Boolean {
+        val word = title?.trim()?.lowercase().orEmpty()
+        if (word.isEmpty()) return false
+        if (word in ENDS) return true
+        return ENDS.any { it.length >= 5 && word.contains(it) }
+    }
+
+    private fun chatOf(one: StatusBarNotification): Boolean {
+        if (one.notification.category == Notification.CATEGORY_MESSAGE) return true
+        val id = one.packageName.lowercase()
+        val name = Host.label(one.packageName).lowercase()
+        return CHATS.any { id.contains(it) || name.contains(it) }
+    }
 
     private val notes by lazy { getSharedPreferences("app", MODE_PRIVATE) }
 
@@ -283,7 +356,18 @@ class Listener : NotificationListenerService() {
     }
 
     companion object {
-        private val ENDS = listOf("hang up", "end call", "end", "decline", "k\u1ebft th\u00fac", "k\u1ebft th\u00fac cu\u1ed9c g\u1ecdi", "g\u00e1c m\u00e1y")
+        private val ENDS = listOf(
+            "hang up", "hangup", "end call", "end", "decline", "reject",
+            "k\u1ebft th\u00fac", "k\u1ebft th\u00fac cu\u1ed9c g\u1ecdi", "g\u00e1c m\u00e1y",
+            "colgar", "raccrocher", "auflegen", "riaggancia", "desligar",
+            "\u639b\u65b7", "\u6302\u65ad", "\u901a\u8a71\u7d42\u4e86", "\u901a\u8bdd\u7ed3\u675f",
+            "\u0905\u0938\u094d\u0935\u0940\u0915\u093e\u0930", "\u0915\u0949\u0932 \u0938\u092e\u093e\u092a\u094d\u0924",
+        )
+        private val CHATS = listOf(
+            "telegram", "whatsapp", "signal", "messenger", "facebook.orca", "facebook.mlite",
+            "discord", "slack", "messaging", "mms", "sms", "viber", "wechat", "tencent.mm",
+            "skype", "line.android", "instagram", "snapchat", "threema", "wickr", "imo",
+        )
         /** The app the last message came from. */
         const val CHAT = "last-chat"
 

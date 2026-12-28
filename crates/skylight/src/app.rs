@@ -446,6 +446,14 @@ pub fn run() -> Result<()> {
             a.watch_clips()?;
         }
         a.battery = power::read().map(power::Reading::level);
+        #[cfg(target_os = "android")]
+        {
+            let allowed = a.notices.allowed();
+            if allowed != a.config.notify {
+                a.config.notify = allowed;
+                a.save_config();
+            }
+        }
         a.load_icon();
         a.clock();
         a.keep_pet()?;
@@ -1232,6 +1240,7 @@ impl App {
         if gone {
             self.hover = false;
         }
+        #[cfg(not(target_os = "android"))]
         self.windows.listen(!gone && !self.unseen());
         self.follow_pet()?;
         self.follow_keys();
@@ -2437,15 +2446,22 @@ impl App {
         self.meet_camera();
         self.windows.place()?;
         if (self.windows.real_scale() - self.ui.scale).abs() > 0.01 {
-            // Everything is drawn for one scale, so begin afresh.
+            // Everything is drawn for one scale. On a phone the views are in DIPs,
+            // so the new scale can be taken without dropping the island.
             #[cfg(target_os = "android")]
-            crate::bridge::ask("restart", "");
+            {
+                let scale = self.windows.real_scale();
+                self.windows.scale = scale;
+                self.ui.scale = scale;
+                return self.refresh();
+            }
             #[cfg(not(target_os = "android"))]
             if let Ok(exe) = std::env::current_exe() {
                 if std::process::Command::new(exe).arg(AGAIN).spawn().is_ok() {
                     os::quit();
                 }
             }
+            #[cfg(not(target_os = "android"))]
             return Ok(());
         }
         self.refresh()
@@ -2881,6 +2897,10 @@ impl App {
                 let often = self.trimmed.elapsed() < Duration::from_secs(12);
                 self.start(Timer::Trim, Duration::from_secs(if often { 10 } else { 3 }));
                 self.trimming = true;
+            }
+            #[cfg(target_os = "android")]
+            if os::asleep() {
+                return Ok(());
             }
             self.look()?;
         } else if id == Timer::Remind as usize {

@@ -5,6 +5,7 @@
 use crate::app::{input, Input};
 use jni::objects::{GlobalRef, JByteArray, JClass, JIntArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint};
+use std::sync::atomic::{AtomicBool, Ordering};
 use jni::{JNIEnv, JavaVM};
 use serde_json::Value;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -17,6 +18,7 @@ struct Java {
 }
 
 static JAVA: OnceLock<Java> = OnceLock::new();
+static LIVE: AtomicBool = AtomicBool::new(false);
 
 #[link(name = "log")]
 unsafe extern "C" {
@@ -123,10 +125,17 @@ pub fn clear(pane: usize) {
 /// Tells Android that there is a new picture, its size and that of the canvas,
 /// and which part of that the window has to cover, on the screen from `down`
 /// pixels below the top.
-pub fn frame(pane: usize, (w, h): (u32, u32), (wide, high): (u16, u16), (left, top, right, bottom): (i32, i32, i32, i32), down: i32) {
+pub fn frame(
+    pane: usize, (w, h): (u32, u32), (wide, high): (u16, u16), (left, top, right, bottom): (i32, i32, i32, i32), down: i32,
+    hit: (i32, i32, i32, i32),
+) {
     java(|env, host| {
-        let all = [pane as i32, w as i32, h as i32, wide.into(), high.into(), left, top, right, bottom, down].map(JValue::Int);
-        env.call_static_method(host, "frame", "(IIIIIIIIII)V", &all).map(drop)
+        let all = [
+            pane as i32, w as i32, h as i32, wide.into(), high.into(), left, top, right, bottom, down,
+            hit.0, hit.1, hit.2, hit.3,
+        ]
+        .map(JValue::Int);
+        env.call_static_method(host, "frame", "(IIIIIIIIIIIIII)V", &all).map(drop)
     });
 }
 
@@ -137,10 +146,13 @@ fn text(env: &mut JNIEnv, from: &JString) -> String {
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_coppsary_skylight_Native_start(
     mut env: JNIEnv, _: JClass, host: JClass, files: JString, cache: JString, locale: JString,
-) {
-    let (Ok(vm), Ok(host)) = (env.get_java_vm(), env.new_global_ref(host)) else { return };
+) -> jboolean {
+    if JAVA.get().is_some() {
+        return LIVE.load(Ordering::Relaxed) as jboolean;
+    }
+    let (Ok(vm), Ok(host)) = (env.get_java_vm(), env.new_global_ref(host)) else { return 0 };
     if JAVA.set(Java { vm, host }).is_err() {
-        return;
+        return LIVE.load(Ordering::Relaxed) as jboolean;
     }
     let (files, cache, locale) = (text(&mut env, &files), text(&mut env, &cache), text(&mut env, &locale));
     // Before there is any other thread of ours that could read them.
@@ -151,6 +163,7 @@ pub extern "system" fn Java_io_github_coppsary_skylight_Native_start(
         unsafe { std::env::set_var(name, value) };
     }
     std::panic::set_hook(Box::new(|why| log(&why.to_string())));
+    LIVE.store(true, Ordering::Relaxed);
     std::thread::spawn(|| {
         // What draws for the screen goes before other work, as Android does it too.
         unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, -8) };
@@ -158,8 +171,10 @@ pub extern "system" fn Java_io_github_coppsary_skylight_Native_start(
         if let Err(why) = crate::app::run() {
             log(&format!("ended: {why}"));
         }
+        LIVE.store(false, Ordering::Relaxed);
         ask("ended", "");
     });
+    1
 }
 
 #[unsafe(no_mangle)]

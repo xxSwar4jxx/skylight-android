@@ -22,10 +22,10 @@ pub(super) fn decode(bytes: &[u8], side: u32) -> Result<Pixels> {
     // Phones save photos lying on their side, with a note to turn them.
     let turn = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(turn);
     if image.width().max(image.height()) > side {
         image = image.resize(side, side, image::imageops::FilterType::Triangle);
     }
-    image.apply_orientation(turn);
     let image = image.into_rgba8();
     let size = image.dimensions();
     let mut pixels = image.into_raw();

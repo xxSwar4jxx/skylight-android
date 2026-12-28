@@ -32,9 +32,9 @@ class SystemNews(private val context: Context) : BroadcastReceiver() {
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(LEVEL)
         }
-        // Only the system may send any of these.
+        // These come from the system or this app, never from another app.
         if (Build.VERSION.SDK_INT >= 33) {
-            context.registerReceiver(this, plain, Context.RECEIVER_EXPORTED)
+            context.registerReceiver(this, plain, Context.RECEIVER_NOT_EXPORTED)
         } else {
             @SuppressLint("UnspecifiedRegisterReceiverFlag")
             context.registerReceiver(this, plain)

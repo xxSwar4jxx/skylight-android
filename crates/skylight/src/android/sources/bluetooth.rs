@@ -18,12 +18,14 @@ pub fn told(news: &Value) {
     let kind = if class < 0 { Kind::Other } else { Kind::classic(class >> 8 & 0x1f, class >> 2 & 0x3f) }.named(name);
     let mut device = Device::new(name.into(), kind, None, on);
     super::here(&device);
-    if let Ok(level @ 0..=100) = u8::try_from(number("battery")) {
-        // The level alone is no news, it goes to the card that is up.
+    let battery = u8::try_from(number("battery")).ok().filter(|level| *level <= 100);
+    if let Some(level) = battery {
         device.battery = Battery::of(level);
-        return post(Event::Device(device));
     }
-    if TOLD.lock().unwrap().get_or_insert_default().news(name, kind, on, Instant::now()) {
+    let fresh = TOLD.lock().unwrap().get_or_insert_default().news(name, kind, on, Instant::now());
+    // Connect and leave go through the usual quiet period. A level alone only
+    // updates a card that is already up.
+    if fresh || battery.is_some() {
         post(Event::Device(device));
     }
 }

@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 #[cfg_attr(target_os = "android", path = "../android/sources/notices.rs")]
 mod sys;
 #[cfg(target_os = "android")]
-pub use sys::{seen, told};
+pub use sys::{label, seen, told};
 #[cfg(windows)]
 #[path = "../windows/sources/toast.rs"]
 mod toast;
@@ -33,7 +33,21 @@ pub const CHAT: &str = "Telegram";
 /// True for a chat app, by its id or name. What people write there is not
 /// shown, only who wrote.
 pub fn chat(app: &str) -> bool {
-    app.to_lowercase().contains("telegram")
+    let app = app.to_lowercase();
+    if app.contains("telegram") {
+        return true;
+    }
+    #[cfg(target_os = "android")]
+    {
+        const CHATS: &[&str] = &[
+            "whatsapp", "signal", "messenger", "facebook.orca", "facebook.mlite", "discord", "slack",
+            "messaging", "mms", "sms", "viber", "wechat", "tencent.mm", "skype", "line.android",
+            "instagram", "snapchat", "threema", "wickr",
+        ];
+        return CHATS.iter().any(|name| app.contains(name));
+    }
+    #[cfg(not(target_os = "android"))]
+    false
 }
 
 /// What is shown of a chat message, from the lines of its notification: who
@@ -71,6 +85,11 @@ impl Notices {
     /// Picked and recently seen apps, sorted, each with whether it is picked.
     pub fn choices(&self) -> Vec<(String, bool)> {
         choices(&self.0 .0.lock().unwrap())
+    }
+
+    /// The apps that may show a notification now.
+    pub fn allowed(&self) -> Vec<String> {
+        self.0 .0.lock().unwrap().allowed.clone()
     }
 
     /// True once the chat app has notified.

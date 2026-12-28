@@ -305,7 +305,7 @@ impl App {
                 if own.stale(f.size, c.version(&f.root), zoom) {
                     own.draw(c, &f.root, f.size, zoom, !quick)?;
                     bridge::show(1, &mut own.picture, f.size, own.place);
-                    bridge::frame(1, own.drawn, f.size, (0, 0, f.size.0.into(), f.size.1.into()), 0);
+                    bridge::frame(1, own.drawn, f.size, (0, 0, f.size.0.into(), f.size.1.into()), 0, (0, 0, f.size.0.into(), f.size.1.into()));
                 }
             }
             // It is large, and rarely open.
@@ -338,7 +338,7 @@ impl App {
         let now = (area, self.windows.down());
         if std::mem::take(&mut screens.fresh) || screens.told != Some(now) {
             screens.told = Some(now);
-            bridge::frame(0, screens.island.drawn, size, area, now.1);
+            bridge::frame(0, screens.island.drawn, size, area, now.1, want);
         }
     }
 
@@ -664,6 +664,12 @@ impl Loop {
                     if !on && a.is_open() {
                         a.elsewhere()?;
                     }
+                    if on {
+                        a.start(Timer::Look, Duration::from_millis(1000));
+                    } else {
+                        a.stop(Timer::Look);
+                        a.levels.set(None);
+                    }
                     a.sight()
                 })
             }
@@ -986,7 +992,7 @@ pub(super) fn listen() -> Result<()> {
         }
         with(|a| a.place(&mut screens));
         let next = with(|a| a.host.timers.borrow().values().map(|t| t.1).min()).flatten();
-        let next = next.into_iter().chain(screens.moving.then_some(due_at)).chain(state.due()).chain(screens.window.due()).min();
+        let next = next.into_iter().chain((!asleep() && screens.moving).then_some(due_at)).chain(state.due()).chain(screens.window.due()).min();
         let rung = BELL.0.lock().unwrap();
         if !*rung {
             let wait = next.map_or(Duration::from_secs(60), |t| t.saturating_duration_since(Instant::now()));
