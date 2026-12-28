@@ -10,7 +10,23 @@ export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-1.94-x86_64-unknown-linux-gnu}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
 sep=$(printf '\037')
 [ $# -gt 0 ] || set -- arm64-v8a armeabi-v7a x86_64 x86
+seen=""
+distinct=0
 for abi in "$@"; do
+    case $abi in
+        arm64-v8a|armeabi-v7a|x86_64|x86) ;;
+        *) echo "Unknown: $abi" >&2; exit 2 ;;
+    esac
+    case " $seen " in
+        *" $abi "*) ;;
+        *) seen="$seen $abi"; distinct=$((distinct + 1)) ;;
+    esac
+done
+# A full build starts clean. A partial one only replaces the kinds named.
+if [ "$distinct" -eq 4 ]; then
+    rm -rf ../android/app/src/main/jniLibs
+fi
+for abi in $seen; do
     case $abi in
         arm64-v8a) target=aarch64-linux-android clang=aarch64-linux-android21-clang ;;
         armeabi-v7a) target=armv7-linux-androideabi clang=armv7a-linux-androideabi21-clang ;;
@@ -26,6 +42,7 @@ for abi in "$@"; do
     CARGO_ENCODED_RUSTFLAGS="-Clink-arg=-Wl,-z,max-page-size=16384${sep}--remap-path-prefix=$HOME=home" \
         cargo build --release --target "$target"
     to=../android/app/src/main/jniLibs/$abi
+    rm -rf "$to"
     mkdir -p "$to"
     cp "$CARGO_TARGET_DIR/$target/release/libskylight.so" "$to/"
 done

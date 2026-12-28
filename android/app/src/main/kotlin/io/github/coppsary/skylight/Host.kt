@@ -69,7 +69,7 @@ object Host {
                 if (pane == "island") island?.keyboard(on == "on") else settings?.keyboard(on == "on")
             }
             "tick" -> main.post { island?.tick() }
-            "clipboard" -> return clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString() ?: ""
+            "clipboard" -> return clipText(allowOwn = true)
             "copy" -> clipboard.setPrimaryClip(ClipData.newPlainText(OWN, with))
             "clips" -> main.post { clips(with) }
             "hears" -> return if (OverCamera.allowed(app)) "yes" else ""
@@ -91,15 +91,12 @@ object Host {
             }))
             "media" -> main.post { listener?.tellMedia() }
             "control" -> main.post { listener?.control(with.split(" ")) }
-            "notices" -> return listener?.names()?.joinToString("\n") ?: ""
+            "notices" -> return listener?.names() ?: ""
             "calls" -> main.post { listener?.tellCall() }
             "power" -> main.post { island?.system?.tellPower() }
             "volume" -> return volume(with.toFloatOrNull())
             "output" -> return if (with == "choose") "".also { main.post(::chooseOutput) } else output()
-            "mic" -> {
-                if (with.isNotEmpty()) audio.isMicrophoneMute = with == "off"
-                return if (audio.isMicrophoneMute) "off" else "on"
-            }
+            "mic" -> return mic(with)
             "pick" -> return PickActivity.ask(app, theme = with == "theme")
             "export" -> return export(File(with))
         }
@@ -126,24 +123,54 @@ object Host {
 
     private fun tellClip() {
         val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return
+        val text = clipText(clip)
+        if (text.isEmpty()) return
         val about = clip.description
-        if (about.label == OWN || clip.itemCount == 0) return
-        // Passwords, as the app they are from says.
-        if (Build.VERSION.SDK_INT >= 24 && about.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return
         if (Build.VERSION.SDK_INT >= 26) {
             // What was taken off the list does not come back.
             if (about.timestamp == clipSeen) return
             clipSeen = about.timestamp
         }
-        clip.getItemAt(0).text?.let { tell("clip", it.toString()) }
+        tell("clip", text)
+    }
+
+    /** Text on the clipboard, unless it is ours or marked as a password. */
+    private fun clipText(allowOwn: Boolean = false): String =
+        runCatching { clipboard.primaryClip }.getOrNull()?.let { clipText(it, allowOwn) }.orEmpty()
+
+    private fun clipText(clip: ClipData, allowOwn: Boolean = false): String {
+        val about = clip.description
+        if ((!allowOwn && about.label == OWN) || clip.itemCount == 0) return ""
+        // Passwords, as the app they are from says.
+        if (Build.VERSION.SDK_INT >= 24 && about.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return ""
+        return clip.getItemAt(0).coerceToText(app)?.toString().orEmpty()
+    }
+
+    /** In-call mute where the phone allows it; otherwise the microphone switch. */
+    private fun mic(with: String): String {
+        return try {
+            if (with.isNotEmpty()) {
+                val mute = with == "off"
+                audio.isMicrophoneMute = mute
+            }
+            if (audio.isMicrophoneMute) "off" else "on"
+        } catch (e: Exception) {
+            Log.w("Skylight", "microphone", e)
+            ""
+        }
     }
 
     /** The Rust side has a new picture. */
     @JvmStatic
-    fun frame(pane: Int, width: Int, height: Int, wide: Int, high: Int, left: Int, top: Int, right: Int, bottom: Int, down: Int) {
+    fun frame(
+        pane: Int, width: Int, height: Int, wide: Int, high: Int,
+        left: Int, top: Int, right: Int, bottom: Int, down: Int,
+        hitLeft: Int, hitTop: Int, hitRight: Int, hitBottom: Int,
+    ) {
         val area = Rect(left, top, right, bottom)
+        val hit = Rect(hitLeft, hitTop, hitRight, hitBottom)
         main.post {
-            if (pane == 0) island?.frame(width, height, wide, area, down) else settings?.frame(width, height)
+            if (pane == 0) island?.frame(width, height, wide, area, down, hit) else settings?.frame(width, height)
         }
     }
 
@@ -165,6 +192,21 @@ object Host {
         apps.getApplicationLabel(apps.getApplicationInfo(id, 0)).toString()
     } catch (e: Exception) {
         ""
+    }
+
+    /** Package names grouped by lowercased launcher label, to detect ambiguous display names. */
+    fun launcherLabels(): Map<String, Set<String>> = try {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = app.packageManager
+        val byLabel = HashMap<String, MutableSet<String>>()
+        for (info in apps.queryIntentActivities(intent, 0)) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            val name = label(pkg).lowercase()
+            if (name.isNotEmpty()) byLabel.getOrPut(name) { HashSet() }.add(pkg)
+        }
+        byLabel
+    } catch (e: Exception) {
+        emptyMap()
     }
 
     private fun open(intent: Intent) {

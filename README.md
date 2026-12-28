@@ -41,7 +41,7 @@ use an app.
 
 ### Themes
 
-Fifteen looks, or make your own with a picture and colours.
+Sixteen looks, or make your own with a picture and colours.
 
 | Christmas | Ribbon | Angel | Plum |
 |:---:|:---:|:---:|:---:|
@@ -55,9 +55,9 @@ Fifteen looks, or make your own with a picture and colours.
 
 <div align="center">
 
-<a href="https://github.com/COPPSARY/skylight-andriod/releases/download/v0.1.0-beta/Skylight-Android-0.1.0.apk"><img src="docs/images/download.svg" width="300" alt="Download the APK, version 0.1.0 beta"></a>
+<a href="https://github.com/COPPSARY/skylight-android/releases/download/v0.1.0-beta/Skylight-Android-0.1.0.apk"><img src="docs/images/download.svg" width="300" alt="Download the APK, version 0.1.0 beta"></a>
 
-Android 5.0 or later · 64-bit ARM, like most phones and tablets · [All releases](https://github.com/COPPSARY/skylight-andriod/releases)
+Android 5.0 or later · 64-bit ARM, like most phones and tablets · [All releases](https://github.com/COPPSARY/skylight-android/releases)
 
 </div>
 
@@ -162,8 +162,8 @@ You need the Android SDK with platform 36 and an NDK, JDK 17 or later, Gradle
 targets:
 
 ```sh
-git clone https://github.com/COPPSARY/skylight-andriod.git
-cd skylight-andriod
+git clone https://github.com/COPPSARY/skylight-android.git
+cd skylight-android
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
 ./build-apk.sh
 ```

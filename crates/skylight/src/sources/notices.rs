@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 #[cfg_attr(target_os = "android", path = "../android/sources/notices.rs")]
 mod sys;
 #[cfg(target_os = "android")]
-pub use sys::{seen, told};
+pub use sys::{apply_moves, label, seen, told};
 #[cfg(windows)]
 #[path = "../windows/sources/toast.rs"]
 mod toast;
@@ -33,7 +33,21 @@ pub const CHAT: &str = "Telegram";
 /// True for a chat app, by its id or name. What people write there is not
 /// shown, only who wrote.
 pub fn chat(app: &str) -> bool {
-    app.to_lowercase().contains("telegram")
+    let app = app.to_lowercase();
+    if app.contains("telegram") {
+        return true;
+    }
+    #[cfg(target_os = "android")]
+    {
+        const CHATS: &[&str] = &[
+            "whatsapp", "signal", "messenger", "facebook.orca", "facebook.mlite", "discord", "slack",
+            "messaging", "mms", "sms", "viber", "wechat", "tencent.mm", "skype", "line.android",
+            "instagram", "snapchat", "threema", "wickr",
+        ];
+        return CHATS.iter().any(|name| app.contains(name));
+    }
+    #[cfg(not(target_os = "android"))]
+    false
 }
 
 /// What is shown of a chat message, from the lines of its notification: who
@@ -73,6 +87,11 @@ impl Notices {
         choices(&self.0 .0.lock().unwrap())
     }
 
+    /// The apps that may show a notification now.
+    pub fn allowed(&self) -> Vec<String> {
+        self.0 .0.lock().unwrap().allowed.clone()
+    }
+
     /// True once the chat app has notified.
     pub fn heard(&self) -> bool {
         self.0 .0.lock().unwrap().heard
@@ -80,15 +99,35 @@ impl Notices {
 }
 
 fn choices(s: &Shared) -> Vec<(String, bool)> {
-    let mut all: Vec<_> = s.allowed.iter().map(|a| (a.clone(), true)).collect();
-    all.extend(s.apps.iter().filter(|a| !picked(&s.allowed, a)).map(|a| (a.clone(), false)));
-    all.sort_by_key(|a| a.0.to_lowercase());
-    all
+    #[cfg(target_os = "android")]
+    {
+        return sys::choices(&s.allowed, &s.apps);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut all: Vec<_> = s.allowed.iter().map(|a| (a.clone(), true)).collect();
+        all.extend(s.apps.iter().filter(|a| !picked(&s.allowed, a)).map(|a| (a.clone(), false)));
+        all.sort_by_key(|a| a.0.to_lowercase());
+        all
+    }
 }
 
 /// The chat app counts as one, since its name depends on where it came from.
 fn picked(allowed: &[String], app: &str) -> bool {
-    allowed.iter().any(|a| a.to_lowercase() == app.to_lowercase() || (chat(a) && chat(app)))
+    allowed.iter().any(|a| {
+        a.to_lowercase() == app.to_lowercase() || (same_chat_alias(a) && same_chat_alias(app))
+    })
+}
+
+fn same_chat_alias(app: &str) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        app.to_lowercase().contains("telegram")
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        chat(app)
+    }
 }
 
 #[cfg(test)]

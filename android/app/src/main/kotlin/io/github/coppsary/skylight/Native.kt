@@ -8,8 +8,11 @@ object Native {
         System.loadLibrary("skylight")
     }
 
-    /** Starts it on a thread of its own, once for each process. It calls back into [host]. */
-    @JvmStatic external fun start(host: Class<*>, files: String, cache: String, locale: String)
+    /**
+     * Starts it on a thread of its own, once for each process. It calls back into [host].
+     * False if this process already ran it and cannot start it again.
+     */
+    @JvmStatic external fun start(host: Class<*>, files: String, cache: String, locale: String): Boolean
 
     /** [pane] is 0 for the island and 1 for the settings; places are in pixels of its picture. */
     @JvmStatic external fun touch(pane: Int, what: Int, x: Float, y: Float)

@@ -1232,6 +1232,7 @@ impl App {
         if gone {
             self.hover = false;
         }
+        #[cfg(not(target_os = "android"))]
         self.windows.listen(!gone && !self.unseen());
         self.follow_pet()?;
         self.follow_keys();
@@ -1422,10 +1423,25 @@ impl App {
                 Event::Notice(n) => self.notice(*n)?,
                 #[cfg(target_os = "android")]
                 Event::Chat(name) => {
-                    self.config.notify.push(name);
-                    self.notices.allow(self.config.notify.clone());
-                    self.save_config();
-                    self.fill_settings(None, None)?;
+                    if !self.config.notify.contains(&name) {
+                        self.config.notify.push(name);
+                        self.notices.allow(self.config.notify.clone());
+                        self.save_config();
+                        self.fill_settings(None, None)?;
+                    }
+                }
+                #[cfg(target_os = "android")]
+                Event::MigrateNotices(moves) => {
+                    let before = self.config.notify.clone();
+                    if notices::apply_moves(&mut self.config.notify, &moves) {
+                        self.save_config();
+                        if self.save_trouble.is_none() {
+                            self.notices.allow(self.config.notify.clone());
+                            self.fill_settings(None, None)?;
+                        } else {
+                            self.config.notify = before;
+                        }
+                    }
                 }
                 Event::Ai(tool, update) => self.ai(tool, update)?,
                 Event::Ask(ask) => self.ask(*ask)?,
@@ -2439,13 +2455,17 @@ impl App {
         if (self.windows.real_scale() - self.ui.scale).abs() > 0.01 {
             // Everything is drawn for one scale, so begin afresh.
             #[cfg(target_os = "android")]
-            crate::bridge::ask("restart", "");
+            {
+                crate::bridge::ask("restart", "");
+                return Ok(());
+            }
             #[cfg(not(target_os = "android"))]
             if let Ok(exe) = std::env::current_exe() {
                 if std::process::Command::new(exe).arg(AGAIN).spawn().is_ok() {
                     os::quit();
                 }
             }
+            #[cfg(not(target_os = "android"))]
             return Ok(());
         }
         self.refresh()
@@ -2881,6 +2901,10 @@ impl App {
                 let often = self.trimmed.elapsed() < Duration::from_secs(12);
                 self.start(Timer::Trim, Duration::from_secs(if often { 10 } else { 3 }));
                 self.trimming = true;
+            }
+            #[cfg(target_os = "android")]
+            if os::asleep() {
+                return Ok(());
             }
             self.look()?;
         } else if id == Timer::Remind as usize {

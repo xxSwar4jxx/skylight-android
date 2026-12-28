@@ -18,7 +18,7 @@ Report a security problem in private to the maintainers, not in a public issue.
 The [README](README.md#build-from-source) says what you need. Then:
 
 ```sh
-cargo test --workspace        # what all systems share, on the computer
+cargo test --workspace        # what all systems share, on the computer, including the phone screen tests
 ./build-apk.sh arm64-v8a      # the app, for most devices
 ```
 

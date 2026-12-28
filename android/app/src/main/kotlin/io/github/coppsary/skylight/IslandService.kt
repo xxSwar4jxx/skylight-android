@@ -61,11 +61,29 @@ class IslandService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+        if (endingNow && intent?.action == FIT) {
+            fit = Fit.of(intent)
+            fit.save(this, NOTES)
+            val keep = isWanted(this)
+            if (!keep) stopSelf()
+            Host.main.post(Host::endProcess)
+            return if (keep) START_STICKY else START_NOT_STICKY
+        }
+        if (endingNow && intent?.action != STOP) {
+            wanted(this, true)
+            Host.main.post(Host::endProcess)
+            return START_STICKY
+        }
         val news = notification()
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(1, news, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(1, news)
+        }
+        if (!isWanted(this) && intent?.action != STOP && intent?.action != FIT) {
+            Compat.stopForeground(this)
+            stopSelf()
+            return START_NOT_STICKY
         }
         if (intent?.action == STOP) {
             wanted(this, false)
@@ -91,7 +109,11 @@ class IslandService : Service() {
         if (view == null && attach()) {
             displays.registerDisplayListener(watcher, Host.main)
             tellDisplay()
-            Native.start(Host::class.java, filesDir.path, cacheDir.path, Locale.getDefault().toLanguageTag())
+            if (!Native.start(Host::class.java, filesDir.path, cacheDir.path, Locale.getDefault().toLanguageTag())) {
+                // This process already ran the island and cannot start it again.
+                Host.main.post(Host::endProcess)
+                return START_STICKY
+            }
             Host.running = true
             system.start()
             watchScreen()
@@ -235,8 +257,8 @@ class IslandService : Service() {
         tellDisplay()
     }
 
-    fun frame(width: Int, height: Int, wide: Int, area: Rect, down: Int) {
-        view?.frame(width, height, wide, area, down)
+    fun frame(width: Int, height: Int, wide: Int, area: Rect, down: Int, hit: Rect) {
+        view?.frame(width, height, wide, area, down, hit)
     }
 
     /** Does it while the island has the focus, and gives that back. */
@@ -260,22 +282,26 @@ class IslandService : Service() {
 
     /** Begins afresh, for a screen of another scale. */
     fun restart() {
+        if (ending) return
         ending = true
+        endingNow = true
+        Host.running = false
         // The system starts the service again, as it is still wanted.
-        Host.main.postDelayed(Host::endProcess, 100)
+        Host.main.post(Host::endProcess)
     }
 
     /** The user is done with it. */
     fun end() {
         if (ending) return
         ending = true
+        endingNow = true
         wanted(this, false)
         Host.running = false
         Host.settings?.finishAndRemoveTask()
         Compat.stopForeground(this)
-        stopSelf()
-        // A new start needs a new process.
-        Host.main.postDelayed(Host::endProcess, 400)
+        // Keep the service started so a kill restarts it. A later start can then see wanted.
+        // A new start needs a new process. Kill at once so a start cannot revive a dead island.
+        Host.main.post(Host::endProcess)
     }
 
     override fun onDestroy() {
@@ -319,7 +345,7 @@ class IslandService : Service() {
 
     private fun watchScreen() {
         if (watch != null || !Compat.mayOverlay(this)) return
-        val type = Compat.overlay
+        val type = Compat.watchOverlay
         val context = if (Build.VERSION.SDK_INT >= 30) {
             createDisplayContext(displays.getDisplay(Display.DEFAULT_DISPLAY)).createWindowContext(type, null)
         } else {
@@ -341,6 +367,7 @@ class IslandService : Service() {
     @SuppressLint("ViewConstructor")
     private inner class Island(context: Context) : Pane(context, 0) {
         private val area = Rect()
+        private val hit = Rect()
         private val to = RectF()
         private var down = 0
 
@@ -351,10 +378,11 @@ class IslandService : Service() {
             return (size.x - width) / 2
         }
 
-        fun frame(width: Int, height: Int, wide: Int, to: Rect, down: Int) {
+        fun frame(width: Int, height: Int, wide: Int, to: Rect, down: Int, hit: Rect) {
             if (!take(width, height)) return
             this.wide = wide
             area.set(to)
+            this.hit.set(hit)
             this.down = down
             move()
         }
@@ -369,9 +397,14 @@ class IslandService : Service() {
             val dp = if (turned) 0f else resources.displayMetrics.density
             at.set(origin(wide) + (fit.x * dp).toInt(), down + (fit.y * dp).toInt())
             // Nothing to see and nothing to touch, but the window stays to hear of the screen.
-            val hidden = area.isEmpty
+            val hidden = area.isEmpty && hit.isEmpty
             val flags = if (hidden) params.flags or LayoutParams.FLAG_NOT_TOUCHABLE else params.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            val now = if (hidden) Rect(0, 0, 1, 1) else area
+            // The window follows the visible island, so spare drawing padding does not take touches.
+            val now = when {
+                hidden -> Rect(0, 0, 1, 1)
+                !hit.isEmpty -> hit
+                else -> area
+            }
             val x = at.x + now.left
             val y = at.y + now.top
             if (params.x != x || params.y != y || params.width != now.width() || params.height != now.height() || params.flags != flags) {
@@ -386,7 +419,8 @@ class IslandService : Service() {
 
         override fun onDraw(canvas: Canvas) {
             to.set(place[0].toFloat(), place[1].toFloat(), place[2].toFloat(), place[3].toFloat())
-            to.offset(-area.left.toFloat(), -area.top.toFloat())
+            val origin = if (!hit.isEmpty) hit else area
+            to.offset(-origin.left.toFloat(), -origin.top.toFloat())
             drawAt(canvas, to)
         }
 
@@ -395,8 +429,10 @@ class IslandService : Service() {
             val what = event.actionMasked
             if (what > MotionEvent.ACTION_OUTSIDE) return true
             if (picture == null) return true
+            val x = event.rawX - at.x
+            val y = event.rawY - at.y
             // From the screen, as the window itself may be moving.
-            Native.touch(0, what, event.rawX - at.x, event.rawY - at.y)
+            Native.touch(0, what, x, y)
             return true
         }
 
@@ -456,6 +492,7 @@ class IslandService : Service() {
         const val SETTINGS = "settings"
         private const val FIT = "fit"
         private const val NOTES = "app"
+        @Volatile private var endingNow = false
 
         fun allowed(context: Context) = Compat.mayOverlay(context) || Host.overCamera != null
 
@@ -467,11 +504,12 @@ class IslandService : Service() {
         fun isWanted(context: Context) = notes(context).getBoolean("on", false)
 
         fun start(context: Context, action: String? = null) {
-            try {
-                Compat.startForeground(context, Intent(context, IslandService::class.java).setAction(action))
-            } catch (e: Exception) {
-                Log.w("Skylight", "could not start", e)
+            if (action != STOP && action != FIT) wanted(context, true)
+            if (endingNow && action != STOP && action != FIT) {
+                // The process is about to die. Sticky restart sees wanted and starts again.
+                return
             }
+            Compat.startForeground(context, Intent(context, IslandService::class.java).setAction(action))
         }
 
         fun stop(context: Context) = start(context, STOP)

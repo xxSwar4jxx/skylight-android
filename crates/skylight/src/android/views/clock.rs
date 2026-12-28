@@ -1,13 +1,28 @@
 //! Local time as the phone is set to show it.
 
 use std::ffi::CString;
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+struct Cached<T> {
+    value: T,
+    at: Instant,
+}
+
+static TWELVE: Mutex<Option<Cached<bool>>> = Mutex::new(None);
+static FIRST: Mutex<Option<Cached<usize>>> = Mutex::new(None);
+const FRESH: Duration = Duration::from_secs(2);
 
 fn twelve_hours() -> bool {
-    static TWELVE: OnceLock<bool> = OnceLock::new();
-    *TWELVE.get_or_init(|| {
-        crate::bridge::ask("hours", "") == "12"
-    })
+    let mut slot = TWELVE.lock().unwrap();
+    if let Some(cached) = slot.as_ref() {
+        if cached.at.elapsed() < FRESH {
+            return cached.value;
+        }
+    }
+    let value = crate::bridge::ask("hours", "") == "12";
+    *slot = Some(Cached { value, at: Instant::now() });
+    value
 }
 
 fn format(at: i64, shape: &str) -> String {
@@ -45,9 +60,16 @@ pub(super) fn stamp(at: i64) -> String {
 
 /// The day a week begins on, counted from Sunday.
 pub(super) fn first_day() -> usize {
-    static FIRST: OnceLock<usize> = OnceLock::new();
+    let mut slot = FIRST.lock().unwrap();
+    if let Some(cached) = slot.as_ref() {
+        if cached.at.elapsed() < FRESH {
+            return cached.value;
+        }
+    }
     // Monday where nothing tells, as in most of the world.
-    *FIRST.get_or_init(|| crate::bridge::ask("week", "").parse().ok().filter(|d| *d < 7).unwrap_or(1))
+    let value = crate::bridge::ask("week", "").parse().ok().filter(|d| *d < 7).unwrap_or(1);
+    *slot = Some(Cached { value, at: Instant::now() });
+    value
 }
 
 /// The weekday and the day of the month.

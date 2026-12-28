@@ -77,6 +77,9 @@ mod views;
 #[cfg_attr(target_os = "linux", path = "linux/window.rs")]
 #[cfg_attr(target_os = "android", path = "android/window.rs")]
 mod window;
+#[cfg(any(target_os = "android", test))]
+#[path = "android/geom.rs"]
+mod geom;
 
 /// A phone starts it through `android/bridge.rs` instead.
 #[cfg(not(target_os = "android"))]

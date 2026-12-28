@@ -232,8 +232,12 @@ impl App {
                 let apps = self.notices.choices();
                 let mut rows = vec![];
                 for (app, on) in apps {
-                    let row = Row::new(&app, End::Switch(on), Pick::App(app.clone()));
-                    if !notices::chat(&app) {
+                    #[cfg(target_os = "android")]
+                    let title = notices::label(&app);
+                    #[cfg(not(target_os = "android"))]
+                    let title = app.clone();
+                    let row = Row::new(&title, End::Switch(on), Pick::App(app.clone()));
+                    if !notices::chat(&app) && !notices::chat(&title) {
                         rows.push(row);
                         continue;
                     }

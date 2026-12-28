@@ -27,6 +27,13 @@ object Compat {
     @Suppress("DEPRECATION")
     val overlay get() = if (plainOver) LayoutParams.TYPE_SYSTEM_ERROR else LayoutParams.TYPE_APPLICATION_OVERLAY
 
+    /** A window that does not need to cover the status bar, for the watch pixel. */
+    @Suppress("DEPRECATION")
+    val watchOverlay get() = when {
+        Build.VERSION.SDK_INT >= 26 -> LayoutParams.TYPE_APPLICATION_OVERLAY
+        else -> LayoutParams.TYPE_PHONE
+    }
+
     /** Before Android 6 this comes with installing the app. */
     fun mayOverlay(context: Context) = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context)
 
@@ -35,7 +42,16 @@ object Compat {
         Build.VERSION.SDK_INT >= 29 && context.service<ActivityManager>(Context.ACTIVITY_SERVICE).isLowRamDevice && !mayOverlay(context)
 
     fun startForeground(context: Context, intent: Intent) {
-        if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+        } catch (e: Exception) {
+            // API 31+ refuses a foreground start from the background. Open the app so the user can start it.
+            android.util.Log.w("Skylight", "could not start", e)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(open) }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

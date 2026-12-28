@@ -21,7 +21,12 @@ fi
 sh native/build.sh "$@"
 gradle=${GRADLE:-$(ls -d "$HOME"/.gradle/wrapper/dists/gradle-8.14-*/*/gradle-8.14/bin/gradle 2>/dev/null | head -1)}
 [ -n "$gradle" ] || gradle=gradle
-(cd android && "$gradle" --console=plain ${GRADLE_FLAGS:-} :app:assembleRelease)
+abi_flag=""
+if [ $# -gt 0 ]; then
+    abis=$(printf '%s,' "$@" | sed 's/,$//')
+    abi_flag="-Pskylight.abis=$abis"
+fi
+(cd android && "$gradle" --console=plain ${GRADLE_FLAGS:-} ${abi_flag:+"$abi_flag"} :app:assembleRelease)
 mkdir -p apk
 cp android/app/build/outputs/apk/release/app-release.apk apk/Skylight-Android-0.1.0.apk
 ls -l "$root/apk/Skylight-Android-0.1.0.apk"
