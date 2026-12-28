@@ -177,6 +177,13 @@ pub fn told(news: &Value) {
         return;
     }
     remember(&id, &name, None);
+    if let Some(map) = labels().clone() {
+        let allowed = shared.0 .0.lock().unwrap().allowed.clone();
+        let moves = resolve_moves(&allowed, &map);
+        if !moves.is_empty() {
+            post(Event::MigrateNotices(moves));
+        }
+    }
     let flagged = news["chat"].as_bool() == Some(true);
     let hinted = news["redact"].as_bool() == Some(true);
     let quiet = news["quiet"].as_bool() == Some(true);

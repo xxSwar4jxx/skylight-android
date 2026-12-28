@@ -34,6 +34,7 @@ class Listener : NotificationListenerService() {
     private var players = listOf<MediaController>()
     /** Artwork copied on the main thread, so the Rust side never touches a session. */
     @Volatile private var arts: Map<String, Bitmap> = emptyMap()
+    private var artKeys = emptyMap<String, String>()
     @Volatile private var appLines = ""
     private var lastAppIds = emptySet<String>()
     /** The app of the call going on, with its notification. */
@@ -75,6 +76,7 @@ class Listener : NotificationListenerService() {
             players = listOf()
         }
         arts = emptyMap()
+        artKeys = emptyMap()
         Host.listener = null
     }
 
@@ -98,17 +100,22 @@ class Listener : NotificationListenerService() {
         val snapshot = synchronized(lock) { players.toList() }
         val all = JSONArray()
         val next = HashMap<String, Bitmap>()
+        val keys = HashMap<String, String>()
         for (player in snapshot) {
             val data = player.metadata ?: continue
             val state = player.playbackState
-            val text = { keys: Array<String> -> keys.firstNotNullOfOrNull { data.getText(it)?.toString()?.ifBlank { null } } ?: "" }
+            val text = { names: Array<String> -> names.firstNotNullOfOrNull { data.getText(it)?.toString()?.ifBlank { null } } ?: "" }
             val title = text(arrayOf(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE))
             val artist = text(arrayOf(
                 MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_ALBUM_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
             ))
             val length = data.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0)
             val playing = state?.state in listOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING)
-            artOf(data)?.let { next[player.packageName] = it }
+            val artKey = key(data, title)
+            val cached = arts[player.packageName]
+            val art = if (cached != null && artKeys[player.packageName] == artKey) cached else artOf(data)
+            art?.let { next[player.packageName] = it }
+            keys[player.packageName] = artKey
             all.put(JSONObject()
                 .put("app", player.packageName)
                 .put("title", title)
@@ -117,8 +124,9 @@ class Listener : NotificationListenerService() {
                 .put("position", state?.let { position(it, length) } ?: 0)
                 .put("seekable", (state?.actions ?: 0) and PlaybackState.ACTION_SEEK_TO != 0L)
                 .put("playing", playing)
-                .put("art", key(data, title)))
+                .put("art", artKey))
         }
+        artKeys = keys
         arts = Collections.unmodifiableMap(next)
         Host.tell("media", all.toString())
     }

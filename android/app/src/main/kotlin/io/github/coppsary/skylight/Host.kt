@@ -69,7 +69,7 @@ object Host {
                 if (pane == "island") island?.keyboard(on == "on") else settings?.keyboard(on == "on")
             }
             "tick" -> main.post { island?.tick() }
-            "clipboard" -> return clipText()
+            "clipboard" -> return clipText(allowOwn = true)
             "copy" -> clipboard.setPrimaryClip(ClipData.newPlainText(OWN, with))
             "clips" -> main.post { clips(with) }
             "hears" -> return if (OverCamera.allowed(app)) "yes" else ""
@@ -135,12 +135,12 @@ object Host {
     }
 
     /** Text on the clipboard, unless it is ours or marked as a password. */
-    private fun clipText(): String =
-        runCatching { clipboard.primaryClip }.getOrNull()?.let(::clipText).orEmpty()
+    private fun clipText(allowOwn: Boolean = false): String =
+        runCatching { clipboard.primaryClip }.getOrNull()?.let { clipText(it, allowOwn) }.orEmpty()
 
-    private fun clipText(clip: ClipData): String {
+    private fun clipText(clip: ClipData, allowOwn: Boolean = false): String {
         val about = clip.description
-        if (about.label == OWN || clip.itemCount == 0) return ""
+        if ((!allowOwn && about.label == OWN) || clip.itemCount == 0) return ""
         // Passwords, as the app they are from says.
         if (Build.VERSION.SDK_INT >= 24 && about.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return ""
         return clip.getItemAt(0).coerceToText(app)?.toString().orEmpty()
